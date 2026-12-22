@@ -33,7 +33,9 @@ export const HomeownerPortalAtelier: React.FC<HomeownerPortalAtelierProps> = ({
   const doneCount = milestoneStats.completed;
   const totalCount = milestoneStats.total;
   const pct = milestoneStats.pct;
-  const stampedPhotos = ops.approvals.filter((a) => Boolean(a.photoDataUrl)).slice(0, 3);
+  const stampedPhotos = ops.approvals
+    .filter((a) => a.status === 'approved' && Boolean(a.photoDataUrl))
+    .slice(0, 3);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const handleShareLink = async () => {
@@ -130,7 +132,7 @@ export const HomeownerPortalAtelier: React.FC<HomeownerPortalAtelierProps> = ({
           <div className="flex flex-wrap items-end justify-between gap-6">
             <div className="space-y-3 max-w-2xl">
               <div className="text-xs uppercase tracking-[0.18em]" style={{ color: 'var(--vt-muted)' }}>
-                Client Transparency · Issue #10
+                Client Transparency
               </div>
               <div className="flex items-start gap-3">
                 <h1 className="vt-display text-3xl sm:text-5xl font-normal leading-[1.08]" style={{ color: 'var(--vt-ink)' }}>
