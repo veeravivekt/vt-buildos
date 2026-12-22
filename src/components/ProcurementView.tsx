@@ -48,10 +48,11 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
   const handleCreatePo = () => {
     if (!supplierName.trim() || !itemName.trim()) return;
 
+    const safeAmount = Math.max(0, Number.isFinite(Number(amount)) ? Number(amount) : 0);
     fieldOpsActions.addPurchaseOrder({
       supplier: supplierName.trim(),
       item: itemName.trim(),
-      amount: Number(amount) || 0,
+      amount: safeAmount,
       status: poStatus,
     });
     setSupplierName('');
@@ -161,7 +162,7 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
                     <td className="p-4 font-mono text-cyan-400 font-bold">{po.poNumber}</td>
                     <td className="p-4 text-slate-200">{po.supplier}</td>
                     <td className="p-4 text-slate-300">{po.item}</td>
-                    <td className="p-4 text-right font-mono text-white">₹{po.amount.toLocaleString()}</td>
+                    <td className="p-4 text-right font-mono text-white">₹{(po.amount ?? (po as any).totalAmount ?? 0).toLocaleString()}</td>
                     <td className="p-4 text-center">
                       <select
                         value={po.status}

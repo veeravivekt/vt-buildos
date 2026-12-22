@@ -49,13 +49,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const handleAddItem = () => {
     if (!newItemName.trim()) return;
+    const safeNum = (v: unknown) => Math.max(0, Number.isFinite(Number(v)) ? Number(v) : 0);
     fieldOpsActions.addMaterial({
       name: newItemName,
       category: newItemCat,
       unit: newItemUnit,
-      openingStock: Number(newItemStock),
-      minSafetyLevel: Number(newItemMin),
-      unitRate: Number(newItemRate),
+      openingStock: safeNum(newItemStock),
+      minSafetyLevel: safeNum(newItemMin),
+      unitRate: safeNum(newItemRate),
     });
     setNewItemName('');
     setNewItemStock(0);
