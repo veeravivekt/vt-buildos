@@ -1,8 +1,23 @@
 import { useSyncExternalStore } from 'react';
-import { WorkerAttendance, InventoryItem, UserRole } from '../types';
-import { demoWorkers, demoInventory } from '../data/mockData';
+import { WorkerAttendance, InventoryItem, UserRole, JournalEntry, PurchaseOrder } from '../types';
+import { demoWorkers, demoInventory, initialJournalEntries, initialPurchaseOrders } from '../data/mockData';
+import { enqueueMutation, flushOfflineQueue } from './offlineQueue';
+import { PaymentClaim, validatePaymentClaim } from './paymentGuard';
 
-export type ApprovalKind = 'Safety' | 'Delivery' | 'Material' | 'Photo' | 'Attendance' | 'Voice';
+export type ApprovalKind = 'Safety' | 'Delivery' | 'Material' | 'Photo' | 'Attendance' | 'Voice' | 'Demo' | 'Payment';
+
+export interface ClientLead {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  location: string;
+  buildingType: string;
+  budget: number;
+  stage: '1. New Enquiries' | '2. Site Survey Done' | '3. BOQ Proposal Sent' | '4. Final Negotiation' | '5. Contract Signed';
+  dateAdded: string;
+  source?: 'Book a Demo' | 'Manual';
+}
 
 export interface FieldTask {
   id: string;
@@ -11,6 +26,7 @@ export interface FieldTask {
   bucket: 'today' | 'upcoming' | 'done';
   done: boolean;
   photoDataUrl?: string;
+  createdBy?: string;
 }
 
 export interface TeamMember {
@@ -48,6 +64,72 @@ export interface AuditEntry {
   kind: ApprovalKind | 'System';
 }
 
+export interface DailySiteReport {
+  id: string;
+  timestamp: string;
+  date: string;
+  engineer: string;
+  site: string;
+  transcript: string;
+  tasksExtracted: string[];
+  materialsExtracted: string[];
+  status: 'Approved' | 'Audited';
+}
+
+export interface SafetyHazard {
+  id: string;
+  label: string;
+  note?: string;
+  site: string;
+  reporter: string;
+  createdAt: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  photoDataUrl?: string;
+  gpsLabel?: string;
+}
+
+export interface InspectionRecord {
+  id: string;
+  project: string;
+  item: string;
+  engineer: string;
+  status: string;
+  date: string;
+  checklistPassedCount?: number;
+  totalChecklistCount?: number;
+}
+
+export interface MilestoneItem {
+  id: string;
+  project: string;
+  task: string;
+  wbsLevel: string;
+  startDate: string;
+  endDate: string;
+  progress: number;
+  status: 'Completed' | 'In Progress' | 'Delayed' | 'Upcoming';
+  criticalPath: boolean;
+  assignedEngineer: string;
+}
+
+export interface BOQProposal {
+  id: string;
+  refCode: string;
+  clientName: string;
+  projectName: string;
+  plotWidth: number;
+  plotLength: number;
+  floors: number;
+  builtUpPerFloor: number;
+  finishQuality: 'Standard' | 'Premium' | 'Luxury';
+  contractorMarginPct: number;
+  totalBuiltUpArea: number;
+  grandTotal: number;
+  ratePerSqFt: number;
+  savedAt: string;
+  linkedProjectId?: string;
+}
+
 export interface FieldOpsState {
   siteName: string;
   workers: WorkerAttendance[];
@@ -58,7 +140,194 @@ export interface FieldOpsState {
   photoCount: number;
   tasks: FieldTask[];
   team: TeamMember[];
+  leads: ClientLead[];
+  paymentClaims: PaymentClaim[];
+  journalEntries: JournalEntry[];
+  purchaseOrders: PurchaseOrder[];
+  dailyReports: DailySiteReport[];
+  hazards: SafetyHazard[];
+  inspections: InspectionRecord[];
+  milestones: MilestoneItem[];
+  boqProposals: BOQProposal[];
 }
+
+const DEFAULT_HAZARDS: SafetyHazard[] = [
+  {
+    id: 'haz-seed-1',
+    label: 'Wire Risk',
+    note: 'Uninsulated cable flagged near 2F stairwell',
+    site: 'VT Grandeur Luxury Towers',
+    reporter: 'Raju Narayana · Supervisor',
+    createdAt: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
+    status: 'open',
+    gpsLabel: '17.4319°N, 78.4071°E',
+  },
+];
+
+const DEFAULT_MILESTONES: MilestoneItem[] = [
+  {
+    id: 'MS-101',
+    project: 'VT Grandeur Luxury Towers',
+    task: 'Piling & Deep Excavation (Basement -2)',
+    wbsLevel: 'L1 Substructure',
+    startDate: '2025-05-01',
+    endDate: '2025-07-15',
+    progress: 100,
+    status: 'Completed',
+    criticalPath: true,
+    assignedEngineer: 'Er. K. V. Sharma',
+  },
+  {
+    id: 'MS-102',
+    project: 'VT Grandeur Luxury Towers',
+    task: 'RCC Raft Foundation & Waterproofing',
+    wbsLevel: 'L1 Substructure',
+    startDate: '2025-07-20',
+    endDate: '2025-09-30',
+    progress: 100,
+    status: 'Completed',
+    criticalPath: true,
+    assignedEngineer: 'Er. K. V. Sharma',
+  },
+  {
+    id: 'MS-103',
+    project: 'VT Grandeur Luxury Towers',
+    task: 'RCC Superstructure Slab Casting (Floors 1 - 10)',
+    wbsLevel: 'L2 Superstructure',
+    startDate: '2025-10-10',
+    endDate: '2026-06-30',
+    progress: 100,
+    status: 'Completed',
+    criticalPath: true,
+    assignedEngineer: 'Er. K. V. Sharma',
+  },
+  {
+    id: 'MS-104',
+    project: 'VT Grandeur Luxury Towers',
+    task: 'Superstructure Slab Casting (Floors 11 - 14)',
+    wbsLevel: 'L2 Superstructure',
+    startDate: '2026-07-01',
+    endDate: '2026-12-15',
+    progress: 75,
+    status: 'In Progress',
+    criticalPath: true,
+    assignedEngineer: 'Er. Ramesh Babu',
+  },
+  {
+    id: 'MS-105',
+    project: 'VT Grandeur Luxury Towers',
+    task: 'AAC Blockwork & Internal Plastering (Floors 1 - 8)',
+    wbsLevel: 'L3 Masonry',
+    startDate: '2026-09-01',
+    endDate: '2027-01-30',
+    progress: 45,
+    status: 'In Progress',
+    criticalPath: false,
+    assignedEngineer: 'Er. Mohammed Irfan',
+  },
+  {
+    id: 'MS-106',
+    project: 'VT Lakefront Smart Villas',
+    task: 'Villa Row A (Units 1-8) Plinth Beam & Grade Slab',
+    wbsLevel: 'L1 Substructure',
+    startDate: '2026-08-01',
+    endDate: '2026-10-15',
+    progress: 100,
+    status: 'Completed',
+    criticalPath: true,
+    assignedEngineer: 'Er. Ramesh Babu',
+  },
+  {
+    id: 'MS-107',
+    project: 'VT Lakefront Smart Villas',
+    task: 'Villa Row A Superstructure & Roof Slab',
+    wbsLevel: 'L2 Superstructure',
+    startDate: '2026-10-20',
+    endDate: '2027-01-10',
+    progress: 60,
+    status: 'In Progress',
+    criticalPath: true,
+    assignedEngineer: 'Er. Ramesh Babu',
+  },
+  {
+    id: 'MS-108',
+    project: 'VT Horizon Commercial Hub',
+    task: 'B2 Basement Retaining Wall Post-Tensioning',
+    wbsLevel: 'L1 Substructure',
+    startDate: '2026-10-01',
+    endDate: '2026-12-31',
+    progress: 30,
+    status: 'Delayed',
+    criticalPath: true,
+    assignedEngineer: 'Er. Mohammed Irfan',
+  },
+];
+
+export function getSiteMilestoneStats(milestones: MilestoneItem[], siteName: string) {
+  const siteMatches = milestones.filter((m) => m.project.toLowerCase() === siteName.toLowerCase());
+  const pool = siteMatches.length > 0 ? siteMatches : milestones;
+  if (pool.length === 0) return { pct: 0, completed: 0, total: 0 };
+  const completed = pool.filter((m) => m.status === 'Completed' || m.progress >= 100).length;
+  const pct = Math.round(pool.reduce((sum, m) => sum + m.progress, 0) / pool.length);
+  return { pct, completed, total: pool.length };
+}
+
+const DEFAULT_DAILY_REPORTS: DailySiteReport[] = [
+  {
+    id: 'DSR-2026-089',
+    date: 'Today, 10:45 AM',
+    timestamp: '10:45 AM',
+    engineer: 'P. Satyanarayana (Site In-charge)',
+    site: 'VT Grandeur Luxury Towers · Block B',
+    transcript:
+      'Completed 2nd floor structural column casting. Used 12 cum RMC Grade M25. Curing ongoing on ground floor slabs. Require 100 bags cement tomorrow morning.',
+    tasksExtracted: [
+      'Second floor column casting completed (12 m³ pour)',
+      'Water curing maintenance on ground floor slab',
+    ],
+    materialsExtracted: [
+      'RMC M25 Concrete: 12 m³ consumed',
+      'Requisition: 100 Bags PPC Cement dispatched to Site B',
+    ],
+    status: 'Approved',
+  },
+];
+
+export const KNOWN_BANK_UTRS = ['UTR9988776655', 'IMPS4411223344'];
+
+const DEFAULT_PAYMENT_CLAIMS: PaymentClaim[] = [
+  {
+    id: 'clm-1',
+    amount: 192500,
+    vendorOrPayee: 'UltraTech Cement Plant',
+    requestedBy: 'Lakshmi Devi',
+    approvedBy: 'Owner / Admin',
+    hasOrderRef: true,
+    hasStampedDeliveryProof: true,
+    utrNumber: 'UTR20261222001',
+    orderedQty: 500,
+    receivedQty: 500,
+  },
+  {
+    id: 'clm-2',
+    amount: 64500,
+    vendorOrPayee: 'Local Sand Contractor',
+    requestedBy: 'Raju Narayana',
+    hasOrderRef: false,
+    hasStampedDeliveryProof: false,
+    orderedQty: 10,
+    receivedQty: 8,
+  },
+  {
+    id: 'clm-3',
+    amount: 42000,
+    vendorOrPayee: 'Duplicate Slip Test',
+    requestedBy: 'Vendor Portal',
+    hasOrderRef: true,
+    hasStampedDeliveryProof: true,
+    utrNumber: 'UTR9988776655',
+  },
+];
 
 const STORAGE_KEY = 'vt_field_ops_v1';
 
@@ -130,6 +399,15 @@ const buildDefaultState = (): FieldOpsState => ({
     { id: 'tm-4', name: 'Suresh Sharma', role: 'Project Manager', site: 'All 3 Active Sites', lang: 'en', easyMode: false, active: true, contact: '+91 98480 55442' },
     { id: 'tm-5', name: 'Kiran Steel Co.', role: 'Supplier', site: 'VT Horizon Commercial Hub', lang: 'hi', easyMode: true, active: true, contact: '+91 98480 66221' },
   ],
+  leads: [],
+  paymentClaims: DEFAULT_PAYMENT_CLAIMS,
+  journalEntries: initialJournalEntries,
+  purchaseOrders: initialPurchaseOrders,
+  dailyReports: DEFAULT_DAILY_REPORTS,
+  hazards: DEFAULT_HAZARDS,
+  inspections: [],
+  milestones: DEFAULT_MILESTONES,
+  boqProposals: [],
 });
 
 function loadState(): FieldOpsState {
@@ -144,6 +422,15 @@ function loadState(): FieldOpsState {
     return {
       ...buildDefaultState(),
       ...parsed,
+      leads: Array.isArray(parsed.leads) ? parsed.leads : [],
+      paymentClaims: Array.isArray(parsed.paymentClaims) ? parsed.paymentClaims : DEFAULT_PAYMENT_CLAIMS,
+      journalEntries: Array.isArray(parsed.journalEntries) ? parsed.journalEntries : initialJournalEntries,
+      purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : initialPurchaseOrders,
+      dailyReports: Array.isArray(parsed.dailyReports) ? parsed.dailyReports : DEFAULT_DAILY_REPORTS,
+      hazards: Array.isArray(parsed.hazards) ? parsed.hazards : DEFAULT_HAZARDS,
+      inspections: Array.isArray(parsed.inspections) ? parsed.inspections : [],
+      milestones: Array.isArray(parsed.milestones) ? parsed.milestones : DEFAULT_MILESTONES,
+      boqProposals: Array.isArray(parsed.boqProposals) ? parsed.boqProposals : [],
     };
   } catch {
     return buildDefaultState();
@@ -169,6 +456,27 @@ if (typeof window !== 'undefined') {
       listeners.forEach((l) => l());
     }
   });
+
+  window.addEventListener('online', () => {
+    void flushOfflineQueue(async () => true).then((synced) => {
+      if (synced > 0) {
+        state = {
+          ...state,
+          auditLog: [
+            makeAudit('Offline Sync', `Synced ${synced} queued offline ${synced === 1 ? 'action' : 'actions'}`, 'System'),
+            ...state.auditLog,
+          ].slice(0, 60),
+        };
+        emit();
+      }
+    });
+  });
+}
+
+function queueIfOffline(endpoint: string, payload: Record<string, unknown>) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueMutation(endpoint, payload);
+  }
 }
 
 function makeAudit(actor: string, action: string, kind: AuditEntry['kind'], site = state.siteName): AuditEntry {
@@ -204,6 +512,7 @@ export const fieldOpsActions = {
         ? [makeAudit(actor, `Marked ${target.name} as ${label}`, 'Attendance'), ...state.auditLog].slice(0, 60)
         : state.auditLog,
     };
+    queueIfOffline('/api/field/attendance', { workerId, status, actor, site: state.siteName });
     emit();
   },
 
@@ -219,6 +528,7 @@ export const fieldOpsActions = {
       workers: nextWorkers,
       auditLog: [makeAudit(actor, 'Applied Same as Yesterday crew roll call', 'Attendance'), ...state.auditLog].slice(0, 60),
     };
+    queueIfOffline('/api/field/attendance/yesterday', { actor, site: state.siteName });
     emit();
   },
 
@@ -253,6 +563,7 @@ export const fieldOpsActions = {
       approvals: [approval, ...state.approvals].slice(0, 50),
       auditLog: [makeAudit(actor, `Voice roll: ${summary}`, 'Voice'), ...state.auditLog].slice(0, 60),
     };
+    queueIfOffline('/api/field/attendance/bulk', { updates, summary, actor, site: state.siteName });
     emit();
   },
 
@@ -277,6 +588,7 @@ export const fieldOpsActions = {
         ? [makeAudit(actor, `${actionLabel} ${mat.name} (now ${mat.closingStock})`, 'Material'), ...state.auditLog].slice(0, 60)
         : state.auditLog,
     };
+    queueIfOffline('/api/field/materials', { materialId, delta, actor, site: state.siteName });
     emit();
   },
 
@@ -308,6 +620,13 @@ export const fieldOpsActions = {
       approvals: [item, ...state.approvals].slice(0, 50),
       auditLog: [makeAudit(input.from, `${input.kind}: ${input.title}`, input.kind), ...state.auditLog].slice(0, 60),
     };
+    queueIfOffline('/api/field/approvals', {
+      kind: input.kind,
+      title: input.title,
+      from: input.from,
+      urgent: Boolean(input.urgent),
+      site: state.siteName,
+    });
     emit();
   },
 
@@ -326,6 +645,46 @@ export const fieldOpsActions = {
           target.kind,
           target.site
         ),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    emit();
+  },
+
+  addTask(
+    input: { title: string; block: string; bucket: 'today' | 'upcoming' },
+    actor = 'Supervisor'
+  ) {
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) return;
+    const cleanBlock = input.block.trim() || 'Block A';
+    const newTask: FieldTask = {
+      id: `tsk-${Date.now()}`,
+      title: cleanTitle,
+      block: cleanBlock,
+      bucket: input.bucket,
+      done: false,
+      createdBy: actor,
+    };
+    state = {
+      ...state,
+      tasks: [newTask, ...state.tasks],
+      auditLog: [
+        makeAudit(actor, `Added task "${cleanTitle}" (${cleanBlock} · ${input.bucket === 'today' ? 'Today' : 'Coming Up'})`, 'Attendance'),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    emit();
+  },
+
+  deleteTask(taskId: string, actor = 'Supervisor') {
+    const target = state.tasks.find((t) => t.id === taskId);
+    if (!target) return;
+    state = {
+      ...state,
+      tasks: state.tasks.filter((t) => t.id !== taskId),
+      auditLog: [
+        makeAudit(actor, `Removed task "${target.title}"`, 'Attendance'),
         ...state.auditLog,
       ].slice(0, 60),
     };
@@ -422,6 +781,468 @@ export const fieldOpsActions = {
       ...state,
       team: [newMember, ...state.team],
       auditLog: [makeAudit('Owner / Admin', `Added ${member.name} (${member.role}) to ${member.site}`, 'System'), ...state.auditLog].slice(0, 60),
+    };
+    emit();
+  },
+
+  addLead(lead: Omit<ClientLead, 'id' | 'dateAdded'>) {
+    const newLead: ClientLead = {
+      ...lead,
+      id: `LD-${Date.now().toString().slice(-4)}`,
+      dateAdded: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+    };
+    state = {
+      ...state,
+      leads: [newLead, ...state.leads],
+      auditLog: [makeAudit(lead.source === 'Book a Demo' ? 'Demo Form' : 'Owner / Admin', `Added CRM lead: ${lead.name}`, 'Demo'), ...state.auditLog].slice(0, 60),
+    };
+    emit();
+    return newLead;
+  },
+
+  addPaymentClaim(input: Omit<PaymentClaim, 'id'>) {
+    const claim: PaymentClaim = {
+      ...input,
+      id: `clm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    };
+    const existingUtrs = new Set<string>(KNOWN_BANK_UTRS.map((u) => u.toUpperCase()));
+    for (const existing of state.paymentClaims) {
+      if (existing.utrNumber) {
+        existingUtrs.add(existing.utrNumber.trim().toUpperCase());
+      }
+    }
+    const check = validatePaymentClaim(claim, existingUtrs);
+    const statusLabel =
+      check.level === 'verified' ? 'Verified Match' : check.level === 'review' ? 'Needs Proof' : 'Blocked';
+    const approval: ApprovalItem = {
+      id: `apr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'Payment',
+      title: `Payout claim: ₹${claim.amount.toLocaleString('en-IN')} · ${claim.vendorOrPayee}`,
+      detail: `${statusLabel} — ${check.reasons.join(' · ')}${claim.utrNumber ? ` (UTR: ${claim.utrNumber})` : ''}`,
+      from: `${claim.requestedBy} · Money Board`,
+      site: state.siteName,
+      createdAt: new Date().toISOString(),
+      urgent: check.level === 'blocked',
+      status: 'pending',
+    };
+    state = {
+      ...state,
+      paymentClaims: [claim, ...state.paymentClaims],
+      approvals: [approval, ...state.approvals].slice(0, 50),
+      auditLog: [
+        makeAudit(claim.requestedBy, `Payment claim (${statusLabel}): ₹${claim.amount.toLocaleString('en-IN')} to ${claim.vendorOrPayee}`, 'Payment'),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    queueIfOffline('/api/field/payments', {
+      claimId: claim.id,
+      amount: claim.amount,
+      vendorOrPayee: claim.vendorOrPayee,
+      utrNumber: claim.utrNumber ?? null,
+      level: check.level,
+      site: state.siteName,
+    });
+    emit();
+    return { claim, check };
+  },
+
+  addJournalEntry(input: {
+    reference: string;
+    account: string;
+    description: string;
+    debit: number;
+    credit: number;
+    postedBy?: string;
+    utrNumber?: string;
+    hasOrderRef?: boolean;
+    hasStampedDeliveryProof?: boolean;
+  }): { ok: boolean; error?: string; level?: 'verified' | 'review' | 'blocked'; entry?: JournalEntry } {
+    const amount = input.debit > 0 ? input.debit : input.credit;
+    const isDebit = input.debit > 0;
+    const refTrim = input.reference.trim();
+    const utrTrim = input.utrNumber?.trim() || undefined;
+
+    const existingRefs = new Set<string>(KNOWN_BANK_UTRS.map((u) => u.toUpperCase()));
+    for (const c of state.paymentClaims) {
+      if (c.utrNumber) existingRefs.add(c.utrNumber.trim().toUpperCase());
+    }
+    for (const je of state.journalEntries) {
+      if (je.reference) existingRefs.add(je.reference.trim().toUpperCase());
+    }
+
+    const checkRef = utrTrim || refTrim;
+    if (isDebit) {
+      const check = validatePaymentClaim(
+        {
+          id: `je-check-${Date.now()}`,
+          amount,
+          vendorOrPayee: input.account,
+          requestedBy: input.postedBy || 'Finance Controller',
+          hasOrderRef: input.hasOrderRef ?? true,
+          hasStampedDeliveryProof: input.hasStampedDeliveryProof ?? true,
+          utrNumber: checkRef || undefined,
+        },
+        existingRefs
+      );
+      if (check.level === 'blocked') {
+        return { ok: false, level: 'blocked', error: check.reasons[0] || 'Blocked by payment guard.' };
+      }
+      const entry: JournalEntry = {
+        id: `je-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        reference: refTrim || `JV-2026-${state.journalEntries.length + 101}`,
+        account: input.account,
+        description: input.description.trim(),
+        debit: Number(input.debit),
+        credit: Number(input.credit),
+        postedBy: input.postedBy || 'Finance Controller',
+      };
+      const needsApproval = check.level === 'review';
+      const approval: ApprovalItem = {
+        id: `apr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'Payment',
+        title: `Ledger debit: ₹${amount.toLocaleString('en-IN')} · ${entry.reference}`,
+        detail: `${needsApproval ? 'Needs Proof' : 'Verified Match'} — ${input.account}: ${entry.description} (${check.reasons.join(' · ')})`,
+        from: `${entry.postedBy} · Finance Ledger`,
+        site: state.siteName,
+        createdAt: new Date().toISOString(),
+        urgent: false,
+        status: 'pending',
+      };
+      state = {
+        ...state,
+        journalEntries: [entry, ...state.journalEntries],
+        approvals: [approval, ...state.approvals].slice(0, 50),
+        auditLog: [
+          makeAudit(entry.postedBy, `Posted debit ${entry.reference} (₹${amount.toLocaleString('en-IN')}) — ${needsApproval ? 'Needs Proof' : 'Verified'}`, 'Payment'),
+          ...state.auditLog,
+        ].slice(0, 60),
+      };
+      queueIfOffline('/api/field/ledger', { reference: entry.reference, debit: entry.debit, credit: entry.credit, account: entry.account, site: state.siteName });
+      emit();
+      return { ok: true, level: check.level, entry };
+    }
+
+    if (checkRef && existingRefs.has(checkRef.toUpperCase())) {
+      return { ok: false, level: 'blocked', error: `Duplicate reference/UTR blocked (${checkRef.toUpperCase()})` };
+    }
+    const entry: JournalEntry = {
+      id: `je-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      reference: refTrim || `JV-2026-${state.journalEntries.length + 101}`,
+      account: input.account,
+      description: input.description.trim(),
+      debit: Number(input.debit),
+      credit: Number(input.credit),
+      postedBy: input.postedBy || 'Finance Controller',
+    };
+    state = {
+      ...state,
+      journalEntries: [entry, ...state.journalEntries],
+      auditLog: [
+        makeAudit(entry.postedBy, `Posted credit ${entry.reference} (₹${amount.toLocaleString('en-IN')})`, 'Payment'),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    queueIfOffline('/api/field/ledger', { reference: entry.reference, debit: entry.debit, credit: entry.credit, account: entry.account, site: state.siteName });
+    emit();
+    return { ok: true, level: 'verified', entry };
+  },
+
+  addWorker(input: Omit<WorkerAttendance, 'id' | 'toPayToday'>, actor = 'HR / Muster') {
+    const cleanName = input.name.trim();
+    if (!cleanName) return null;
+    const toPayToday =
+      input.status === 'P' ? input.dailyWage : input.status === 'H' ? Math.round(input.dailyWage / 2) : 0;
+    const worker: WorkerAttendance = {
+      ...input,
+      id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: cleanName,
+      toPayToday,
+    };
+    state = {
+      ...state,
+      workers: [...state.workers, worker],
+      yesterdaySnapshot: { ...state.yesterdaySnapshot, [worker.id]: worker.status },
+      auditLog: [makeAudit(actor, `Added worker ${worker.name} (${worker.role}, ₹${worker.dailyWage}/day)`, 'Attendance'), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/workers', { name: worker.name, role: worker.role, dailyWage: worker.dailyWage, site: worker.assignedSite });
+    emit();
+    return worker;
+  },
+
+  addMaterial(
+    input: Omit<InventoryItem, 'id' | 'purchased' | 'issued' | 'closingStock' | 'lastUpdated'>,
+    actor = 'Inventory Manager'
+  ) {
+    const cleanName = input.name.trim();
+    if (!cleanName) return null;
+    const opening = Math.max(0, Number(input.openingStock) || 0);
+    const item: InventoryItem = {
+      ...input,
+      id: `mat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: cleanName,
+      openingStock: opening,
+      purchased: 0,
+      issued: 0,
+      closingStock: opening,
+      lastUpdated: new Date().toISOString().slice(0, 10),
+    };
+    state = {
+      ...state,
+      materials: [...state.materials, item],
+      auditLog: [makeAudit(actor, `Added material ${item.name} (${opening} ${item.unit})`, 'Material'), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/materials/create', { name: item.name, category: item.category, openingStock: opening, site: state.siteName });
+    emit();
+    return item;
+  },
+
+  addPurchaseOrder(
+    input: Omit<PurchaseOrder, 'id' | 'poNumber' | 'date'>,
+    actor = 'Procurement'
+  ) {
+    const po: PurchaseOrder = {
+      ...input,
+      id: `po-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      poNumber: `PO-2026-${(state.purchaseOrders.length + 101).toString()}`,
+      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+    };
+    const nextApprovals =
+      po.status === 'Pending Approval'
+        ? [
+            {
+              id: `apr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              kind: 'Material' as const,
+              title: `PO approval: ${po.poNumber} · ${po.supplier}`,
+              detail: `${po.item} · ₹${po.amount.toLocaleString('en-IN')}`,
+              from: `${actor} · Procurement`,
+              site: state.siteName,
+              createdAt: new Date().toISOString(),
+              urgent: false,
+              status: 'pending' as const,
+            },
+            ...state.approvals,
+          ].slice(0, 50)
+        : state.approvals;
+    state = {
+      ...state,
+      purchaseOrders: [po, ...state.purchaseOrders],
+      approvals: nextApprovals,
+      auditLog: [makeAudit(actor, `Created ${po.poNumber} for ${po.supplier} (₹${po.amount.toLocaleString('en-IN')})`, 'Material'), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/procurement', { poNumber: po.poNumber, supplier: po.supplier, amount: po.amount, status: po.status, site: state.siteName });
+    emit();
+    return po;
+  },
+
+  updatePurchaseOrderStatus(poId: string, status: PurchaseOrder['status'], actor = 'Procurement') {
+    const target = state.purchaseOrders.find((p) => p.id === poId);
+    if (!target) return;
+    state = {
+      ...state,
+      purchaseOrders: state.purchaseOrders.map((p) => (p.id === poId ? { ...p, status } : p)),
+      auditLog: [makeAudit(actor, `Updated ${target.poNumber} status → ${status}`, 'Material'), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/procurement/status', { poNumber: target.poNumber, status, site: state.siteName });
+    emit();
+  },
+
+  addDailyReport(input: Omit<DailySiteReport, 'id' | 'date'>, actor = 'Site Engineer') {
+    const report: DailySiteReport = {
+      ...input,
+      id: `DSR-2026-${100 + state.dailyReports.length + 1}`,
+      date: `Today, ${input.timestamp}`,
+    };
+    const task: FieldTask = {
+      id: `tsk-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      title: `Site Progress: ${input.transcript.slice(0, 48)}${input.transcript.length > 48 ? '…' : ''}`,
+      block: input.site || state.siteName,
+      bucket: 'done',
+      done: true,
+      createdBy: actor,
+    };
+    state = {
+      ...state,
+      dailyReports: [report, ...state.dailyReports],
+      tasks: [task, ...state.tasks],
+      auditLog: [makeAudit(actor, `Posted daily report ${report.id} (${input.site})`, 'Voice'), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/daily-reports', { id: report.id, site: report.site, engineer: report.engineer });
+    emit();
+    return report;
+  },
+
+  addSafetyHazard(input: {
+    label: string;
+    note?: string;
+    reporter: string;
+    site?: string;
+    photoDataUrl?: string;
+    gpsLabel?: string;
+  }) {
+    const site = input.site || state.siteName;
+    const hazard: SafetyHazard = {
+      id: `haz-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      label: input.label,
+      note: input.note?.trim() || undefined,
+      site,
+      reporter: input.reporter,
+      createdAt: new Date().toISOString(),
+      status: 'open',
+      photoDataUrl: input.photoDataUrl,
+      gpsLabel: input.gpsLabel,
+    };
+    const title = `Hazard: ${hazard.label}${hazard.note ? ` — ${hazard.note}` : ''}`;
+    const approval: ApprovalItem = {
+      id: `apr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'Safety',
+      title,
+      detail: `3-tap safety report from ${site}${hazard.gpsLabel ? ` · ${hazard.gpsLabel}` : ''}`,
+      from: `${hazard.reporter} · Safety Reporter`,
+      site,
+      createdAt: hazard.createdAt,
+      urgent: true,
+      status: 'pending',
+      photoDataUrl: hazard.photoDataUrl,
+      gpsLabel: hazard.gpsLabel,
+    };
+    state = {
+      ...state,
+      photoCount: hazard.photoDataUrl ? state.photoCount + 1 : state.photoCount,
+      hazards: [hazard, ...state.hazards],
+      approvals: [approval, ...state.approvals].slice(0, 50),
+      auditLog: [makeAudit(hazard.reporter, title, 'Safety', site), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/safety', { hazardId: hazard.id, label: hazard.label, site });
+    emit();
+    return hazard;
+  },
+
+  updateHazardStatus(hazardId: string, status: SafetyHazard['status'], actor = 'Safety Officer') {
+    const target = state.hazards.find((h) => h.id === hazardId);
+    if (!target) return;
+    state = {
+      ...state,
+      hazards: state.hazards.map((h) => (h.id === hazardId ? { ...h, status } : h)),
+      auditLog: [
+        makeAudit(actor, `Marked hazard "${target.label}" as ${status.replace('_', ' ')}`, 'Safety', target.site),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    queueIfOffline('/api/field/safety/status', { hazardId, status, site: target.site });
+    emit();
+  },
+
+  addInspection(input: Omit<InspectionRecord, 'id' | 'date'>, actor = 'QA Engineer') {
+    const record: InspectionRecord = {
+      ...input,
+      id: `INS-${400 + state.inspections.length + 1}`,
+      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+    };
+    state = {
+      ...state,
+      inspections: [record, ...state.inspections],
+      auditLog: [makeAudit(actor, `Logged inspection ${record.id}: ${record.status}`, 'Safety', record.project), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/inspections', { id: record.id, project: record.project, status: record.status });
+    emit();
+    return record;
+  },
+
+  addMilestone(input: Omit<MilestoneItem, 'id'>, actor = 'Scheduler') {
+    const item: MilestoneItem = {
+      ...input,
+      id: `MS-${state.milestones.length + 101}`,
+    };
+    state = {
+      ...state,
+      milestones: [item, ...state.milestones],
+      auditLog: [makeAudit(actor, `Added milestone ${item.id}: ${item.task}`, 'System', item.project), ...state.auditLog].slice(0, 60),
+    };
+    queueIfOffline('/api/field/milestones', { id: item.id, project: item.project, task: item.task });
+    emit();
+    return item;
+  },
+
+  updateMilestoneProgress(milestoneId: string, delta: number, actor = 'Scheduler') {
+    const target = state.milestones.find((m) => m.id === milestoneId);
+    if (!target) return;
+    const nextVal = Math.min(100, Math.max(0, target.progress + delta));
+    const nextStatus: MilestoneItem['status'] =
+      nextVal === 100 ? 'Completed' : nextVal === 0 ? 'Upcoming' : target.status === 'Delayed' ? 'Delayed' : 'In Progress';
+    state = {
+      ...state,
+      milestones: state.milestones.map((m) =>
+        m.id === milestoneId ? { ...m, progress: nextVal, status: nextStatus } : m
+      ),
+      auditLog: [
+        makeAudit(actor, `Updated ${target.id} progress → ${nextVal}% (${nextStatus})`, 'System', target.project),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    queueIfOffline('/api/field/milestones/progress', { id: target.id, progress: nextVal, status: nextStatus });
+    emit();
+  },
+
+  saveBOQProposal(input: Omit<BOQProposal, 'id' | 'refCode' | 'savedAt'>, actor = 'Estimator') {
+    const proposal: BOQProposal = {
+      ...input,
+      id: `boq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      refCode: `VT-QUOT-${Date.now().toString().slice(-6)}`,
+      savedAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+    };
+    state = {
+      ...state,
+      boqProposals: [proposal, ...state.boqProposals],
+      auditLog: [
+        makeAudit(actor, `Saved BOQ quote ${proposal.refCode}: ${proposal.projectName} (₹${proposal.grandTotal.toLocaleString('en-IN')})`, 'System'),
+        ...state.auditLog,
+      ].slice(0, 60),
+    };
+    queueIfOffline('/api/field/boq', { refCode: proposal.refCode, projectName: proposal.projectName, grandTotal: proposal.grandTotal });
+    emit();
+    return proposal;
+  },
+
+  deleteBOQProposal(id: string, actor = 'Estimator') {
+    const target = state.boqProposals.find((b) => b.id === id);
+    if (!target) return;
+    state = {
+      ...state,
+      boqProposals: state.boqProposals.filter((b) => b.id !== id),
+      auditLog: [makeAudit(actor, `Deleted BOQ quote ${target.refCode}`, 'System'), ...state.auditLog].slice(0, 60),
+    };
+    emit();
+  },
+
+  duplicateBOQProposal(id: string, actor = 'Estimator') {
+    const target = state.boqProposals.find((b) => b.id === id);
+    if (!target) return null;
+    const copy: BOQProposal = {
+      ...target,
+      id: `boq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      refCode: `VT-QUOT-${Date.now().toString().slice(-6)}`,
+      projectName: `${target.projectName} (Copy)`,
+      linkedProjectId: undefined,
+      savedAt: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+    };
+    state = {
+      ...state,
+      boqProposals: [copy, ...state.boqProposals],
+      auditLog: [makeAudit(actor, `Duplicated BOQ quote ${target.refCode} → ${copy.refCode}`, 'System'), ...state.auditLog].slice(0, 60),
+    };
+    emit();
+    return copy;
+  },
+
+  linkBOQProposalProject(proposalId: string, projectId: string, actor = 'Estimator') {
+    const target = state.boqProposals.find((b) => b.id === proposalId);
+    if (!target) return;
+    state = {
+      ...state,
+      boqProposals: state.boqProposals.map((b) => (b.id === proposalId ? { ...b, linkedProjectId: projectId } : b)),
+      auditLog: [makeAudit(actor, `Promoted BOQ ${target.refCode} to Project ${projectId}`, 'System'), ...state.auditLog].slice(0, 60),
     };
     emit();
   },

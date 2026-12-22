@@ -1,35 +1,56 @@
-import React, { useState, useEffect } from 'react';
-import { Sidebar } from './components/Sidebar';
-import { Header } from './components/Header';
-import { DashboardView } from './components/DashboardView';
-import { ProjectsView } from './components/ProjectsView';
-import { WorkforceView } from './components/WorkforceView';
-import { InventoryView } from './components/InventoryView';
-import { ProcurementView } from './components/ProcurementView';
-import { FinanceView } from './components/FinanceView';
-import { BOQEstimatorView } from './components/BOQEstimatorView';
-import { SiteOperationsView } from './components/SiteOperationsView';
-import { QualitySafetyView } from './components/QualitySafetyView';
-import { SchedulingView } from './components/SchedulingView';
-import { CRMView } from './components/CRMView';
-import { CustomerPortalView } from './components/CustomerPortalView';
-import { MobileSimulatorView } from './components/MobileSimulatorView';
-import { DataImportCenterView } from './components/DataImportCenterView';
-import { ReferenceGalleryView } from './components/ReferenceGalleryView';
-import { WhatsAppSyncView } from './components/WhatsAppSyncView';
-import { AICopilotDrawer } from './components/AICopilotDrawer';
-import { QuickCreateModal } from './components/QuickCreateModal';
-import { SupabaseModal } from './components/SupabaseModal';
-import { ConstructionSplashScreen } from './components/ConstructionSplashScreen';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { SimpleLoginView } from './components/SimpleLoginView';
-import { UserShell } from './components/UserShell';
-import { AdminCommandView } from './components/AdminCommandView';
-import { HomeownerPortalAtelier } from './components/HomeownerPortalAtelier';
+import { AmbientCanvas } from './components/AmbientCanvas';
 import { FieldLang } from './components/VoiceAperture';
 import { fieldOpsActions } from './lib/fieldOpsStore';
+import {
+  useAuthStatus,
+  getAuthSnapshot,
+  isSiteGateUrl,
+  signOutAll,
+  syncSupabaseAuthListener,
+} from './lib/authService';
 import { organizations, initialProjects, demoProjects } from './data/mockData';
 import { Organization, TenantId, UserProfile, UserRole, Project } from './types';
 import { dbFetchProjects } from './lib/supabase';
+
+const AuthGateModal = lazy(() => import('./components/AuthGateModal').then((m) => ({ default: m.AuthGateModal })));
+
+const Sidebar = lazy(() => import('./components/Sidebar').then((m) => ({ default: m.Sidebar })));
+const Header = lazy(() => import('./components/Header').then((m) => ({ default: m.Header })));
+const AICopilotDrawer = lazy(() => import('./components/AICopilotDrawer').then((m) => ({ default: m.AICopilotDrawer })));
+const QuickCreateModal = lazy(() => import('./components/QuickCreateModal').then((m) => ({ default: m.QuickCreateModal })));
+const SupabaseModal = lazy(() => import('./components/SupabaseModal').then((m) => ({ default: m.SupabaseModal })));
+const UserShell = lazy(() => import('./components/UserShell').then((m) => ({ default: m.UserShell })));
+
+const DashboardView = lazy(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })));
+const ProjectsView = lazy(() => import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView })));
+const WorkforceView = lazy(() => import('./components/WorkforceView').then((m) => ({ default: m.WorkforceView })));
+const InventoryView = lazy(() => import('./components/InventoryView').then((m) => ({ default: m.InventoryView })));
+const ProcurementView = lazy(() => import('./components/ProcurementView').then((m) => ({ default: m.ProcurementView })));
+const FinanceView = lazy(() => import('./components/FinanceView').then((m) => ({ default: m.FinanceView })));
+const BOQEstimatorView = lazy(() => import('./components/BOQEstimatorView').then((m) => ({ default: m.BOQEstimatorView })));
+const SiteOperationsView = lazy(() => import('./components/SiteOperationsView').then((m) => ({ default: m.SiteOperationsView })));
+const QualitySafetyView = lazy(() => import('./components/QualitySafetyView').then((m) => ({ default: m.QualitySafetyView })));
+const SchedulingView = lazy(() => import('./components/SchedulingView').then((m) => ({ default: m.SchedulingView })));
+const CRMView = lazy(() => import('./components/CRMView').then((m) => ({ default: m.CRMView })));
+const CustomerPortalView = lazy(() => import('./components/CustomerPortalView').then((m) => ({ default: m.CustomerPortalView })));
+const MobileSimulatorView = lazy(() => import('./components/MobileSimulatorView').then((m) => ({ default: m.MobileSimulatorView })));
+const DataImportCenterView = lazy(() => import('./components/DataImportCenterView').then((m) => ({ default: m.DataImportCenterView })));
+const ReferenceGalleryView = lazy(() => import('./components/ReferenceGalleryView').then((m) => ({ default: m.ReferenceGalleryView })));
+const WhatsAppSyncView = lazy(() => import('./components/WhatsAppSyncView').then((m) => ({ default: m.WhatsAppSyncView })));
+const ConstructionSplashScreen = lazy(() => import('./components/ConstructionSplashScreen').then((m) => ({ default: m.ConstructionSplashScreen })));
+const AdminCommandView = lazy(() => import('./components/AdminCommandView').then((m) => ({ default: m.AdminCommandView })));
+const HomeownerPortalAtelier = lazy(() => import('./components/HomeownerPortalAtelier').then((m) => ({ default: m.HomeownerPortalAtelier })));
+
+const RouteFallback: React.FC = () => (
+  <div className="min-h-[40vh] flex items-center justify-center p-8">
+    <div className="vt-surface px-4 py-2.5 rounded-full text-xs flex items-center gap-2.5" style={{ color: 'var(--vt-muted)' }}>
+      <span className="vt-live-dot" aria-hidden="true" />
+      <span>Loading workspace…</span>
+    </div>
+  </div>
+);
 
 export const App: React.FC = () => {
   // Splash screen starts false so user lands directly into BuildOS
@@ -53,14 +74,26 @@ export const App: React.FC = () => {
     }
   });
 
+  const auth = useAuthStatus();
+  const [siteGateLocked, setSiteGateLocked] = useState<boolean>(() => isSiteGateUrl());
+  const [pendingAuthTarget, setPendingAuthTarget] = useState<{ mode: 'command' | 'admin'; role?: UserRole } | null>(null);
+
   // Workspace mode: 'landing' (Role Picker), 'user' (Field Studio), 'command' (7 AM Brief & Approvals), 'admin' (Full 15-Module ERP)
   const [workspaceMode, setWorkspaceMode] = useState<'landing' | 'user' | 'command' | 'admin'>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const urlMode = params.get('mode');
-      if (urlMode === 'user' || urlMode === 'command' || urlMode === 'admin') return urlMode;
+      const needsAuth = getAuthSnapshot().requiresAdminAuth;
+      if (urlMode === 'user') return 'user';
+      if (urlMode === 'command' || urlMode === 'admin') {
+        return needsAuth ? 'landing' : urlMode;
+      }
       const saved = localStorage.getItem('vt_workspace_mode');
-      return saved === 'user' || saved === 'command' || saved === 'admin' ? saved : 'landing';
+      if (saved === 'user') return 'user';
+      if (saved === 'command' || saved === 'admin') {
+        return needsAuth ? 'landing' : saved;
+      }
+      return 'landing';
     } catch {
       return 'landing';
     }
@@ -119,13 +152,22 @@ export const App: React.FC = () => {
         const urlLang = params.get('lang');
         const urlTab = params.get('tab');
 
-        if (urlMode === 'user' || urlMode === 'command' || urlMode === 'admin') {
-          setWorkspaceMode(urlMode);
-          localStorage.setItem('vt_workspace_mode', urlMode);
+        if (urlMode === 'command' || urlMode === 'admin') {
+          if (getAuthSnapshot().requiresAdminAuth) {
+            setPendingAuthTarget({ mode: urlMode, role: urlRole || 'Owner' });
+            setWorkspaceMode('landing');
+          } else {
+            setWorkspaceMode(urlMode);
+            localStorage.setItem('vt_workspace_mode', urlMode);
+          }
+        } else if (urlMode === 'user') {
+          setWorkspaceMode('user');
+          localStorage.setItem('vt_workspace_mode', 'user');
         } else {
           setWorkspaceMode('landing');
           localStorage.setItem('vt_workspace_mode', 'landing');
         }
+        setSiteGateLocked(isSiteGateUrl());
         if (urlRole) setCurrentRole(urlRole);
         if (urlLang === 'en' || urlLang === 'te' || urlLang === 'hi') setFieldLang(urlLang);
         if (urlTab) setActiveTab(urlTab);
@@ -147,12 +189,17 @@ export const App: React.FC = () => {
       if (urlSite) fieldOpsActions.setSiteName(urlSite);
       if (urlRole) setCurrentRole(urlRole);
       if (urlTab) setActiveTab(urlTab);
+      const urlMode = params.get('mode');
+      if ((urlMode === 'command' || urlMode === 'admin') && getAuthSnapshot().requiresAdminAuth) {
+        setPendingAuthTarget({ mode: urlMode, role: urlRole || 'Owner' });
+      }
+      setSiteGateLocked(isSiteGateUrl());
     } catch {
       // ignore
     }
   }, []);
 
-  const handleSetWorkspaceMode = (
+  const commitWorkspaceMode = (
     next: 'landing' | 'user' | 'command' | 'admin',
     roleOverride?: UserRole
   ) => {
@@ -165,6 +212,26 @@ export const App: React.FC = () => {
       // ignore
     }
     syncBrowserUrl(next, resolvedRole, fieldLang, activeTab);
+  };
+
+  const handleSetWorkspaceMode = (
+    next: 'landing' | 'user' | 'command' | 'admin',
+    roleOverride?: UserRole
+  ) => {
+    if ((next === 'command' || next === 'admin') && getAuthSnapshot().requiresAdminAuth) {
+      setPendingAuthTarget({ mode: next, role: roleOverride || 'Owner' });
+      return;
+    }
+    if (next === 'landing') {
+      setSiteGateLocked(false);
+    }
+    commitWorkspaceMode(next, roleOverride);
+  };
+
+  const handleLockAndSignOut = async () => {
+    setPendingAuthTarget(null);
+    await signOutAll();
+    commitWorkspaceMode('landing');
   };
 
   const handleSelectFieldLang = (next: FieldLang) => {
@@ -184,7 +251,19 @@ export const App: React.FC = () => {
     syncBrowserUrl('admin', currentRole, fieldLang, tab);
   };
 
+  const [pendingFieldAction, setPendingFieldAction] = useState<'overview' | 'crew' | 'materials' | 'deliveries' | 'safety' | null>(null);
+
   const handlePickWorkspaceRole = (role: UserRole, shell: 'user' | 'admin') => {
+    setPendingFieldAction(null);
+    handleSetWorkspaceMode(shell === 'admin' ? 'command' : 'user', role);
+  };
+
+  const handleQuickJump = (
+    role: UserRole,
+    shell: 'user' | 'admin',
+    action: 'overview' | 'crew' | 'materials' | 'deliveries' | 'safety'
+  ) => {
+    setPendingFieldAction(action);
     handleSetWorkspaceMode(shell === 'admin' ? 'command' : 'user', role);
   };
 
@@ -204,9 +283,9 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', theme);
     if (theme === 'light') {
       document.documentElement.classList.add('light-theme');
-      document.documentElement.classList.remove('dark-theme');
+      document.documentElement.classList.remove('dark-theme', 'dark');
     } else {
-      document.documentElement.classList.add('dark-theme');
+      document.documentElement.classList.add('dark-theme', 'dark');
       document.documentElement.classList.remove('light-theme');
     }
   }, [theme]);
@@ -264,57 +343,98 @@ export const App: React.FC = () => {
     setProjects([p, ...projects]);
   };
 
+  const authModal = (
+    <Suspense fallback={null}>
+      <AuthGateModal
+        isOpen={Boolean(pendingAuthTarget)}
+        destinationLabel={pendingAuthTarget?.mode === 'admin' ? 'Full ERP' : 'Command Suite'}
+        onClose={() => setPendingAuthTarget(null)}
+        onSuccess={() => {
+          const target = pendingAuthTarget;
+          setPendingAuthTarget(null);
+          if (target) {
+            commitWorkspaceMode(target.mode, target.role);
+          }
+        }}
+      />
+    </Suspense>
+  );
+
   if (workspaceMode === 'landing') {
     return (
-      <SimpleLoginView
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        lang={fieldLang}
-        onSelectLang={handleSelectFieldLang}
-        onPickRole={handlePickWorkspaceRole}
-      />
+      <>
+        <AmbientCanvas theme={theme} />
+        <SimpleLoginView
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          lang={fieldLang}
+          onSelectLang={handleSelectFieldLang}
+          onPickRole={handlePickWorkspaceRole}
+          onQuickJump={handleQuickJump}
+        />
+        {authModal}
+      </>
     );
   }
 
   if (workspaceMode === 'user') {
     if (currentRole === 'Customer') {
       return (
-        <HomeownerPortalAtelier
-          theme={theme}
-          onToggleTheme={handleToggleTheme}
-          lang={fieldLang}
-          onSelectLang={handleSelectFieldLang}
-          onSwitchRole={() => handleSetWorkspaceMode('landing')}
-          onOpenAdmin={() => {
-            setCurrentRole('Owner');
-            handleSetWorkspaceMode('command');
-          }}
-        />
+        <>
+          <AmbientCanvas theme={theme} />
+          <Suspense fallback={<RouteFallback />}>
+            <HomeownerPortalAtelier
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              lang={fieldLang}
+              onSelectLang={handleSelectFieldLang}
+              onSwitchRole={() => handleSetWorkspaceMode('landing')}
+              onOpenAdmin={() => handleSetWorkspaceMode('command', 'Owner')}
+            />
+          </Suspense>
+          {authModal}
+        </>
       );
     }
     return (
-      <UserShell
-        role={currentRole}
-        project={projects[0] || demoProjects[0]}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        lang={fieldLang}
-        onSelectLang={handleSelectFieldLang}
-        onSwitchRole={() => handleSetWorkspaceMode('landing')}
-        onOpenAdmin={() => handleSetWorkspaceMode('command', 'Owner')}
-      />
+      <>
+        <AmbientCanvas theme={theme} />
+        <Suspense fallback={<RouteFallback />}>
+          <UserShell
+            role={currentRole}
+            project={projects[0] || demoProjects[0]}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            lang={fieldLang}
+            onSelectLang={handleSelectFieldLang}
+            onSwitchRole={() => handleSetWorkspaceMode('landing')}
+            onOpenAdmin={() => handleSetWorkspaceMode('command', 'Owner')}
+            siteGateLocked={siteGateLocked}
+            initialAction={pendingFieldAction}
+            onActionConsumed={() => setPendingFieldAction(null)}
+          />
+        </Suspense>
+        {authModal}
+      </>
     );
   }
 
   if (workspaceMode === 'command') {
     return (
-      <AdminCommandView
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        onOpenFieldStudio={() => handleSetWorkspaceMode('user', 'Supervisor')}
-        onOpenFullErp={() => handleSetWorkspaceMode('admin', 'Owner')}
-        onSwitchRole={() => handleSetWorkspaceMode('landing')}
-      />
+      <>
+        <AmbientCanvas theme={theme} />
+        <Suspense fallback={<RouteFallback />}>
+          <AdminCommandView
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onOpenFieldStudio={() => handleSetWorkspaceMode('user', 'Supervisor')}
+            onOpenFullErp={() => handleSetWorkspaceMode('admin', 'Owner')}
+            onSwitchRole={() => handleSetWorkspaceMode('landing')}
+            onLock={() => void handleLockAndSignOut()}
+          />
+        </Suspense>
+        {authModal}
+      </>
     );
   }
 
@@ -326,37 +446,42 @@ export const App: React.FC = () => {
       } overflow-hidden`}
     >
       {/* Left Sidebar */}
-      <Sidebar
-        currentOrg={currentOrg}
-        organizations={organizations}
-        onSelectOrg={handleSelectOrg}
-        currentRole={currentRole}
-        onSelectRole={handleSelectRole}
-        activeTab={activeTab}
-        onSelectTab={handleSelectErpTab}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-      />
+      <Suspense fallback={null}>
+        <Sidebar
+          currentOrg={currentOrg}
+          organizations={organizations}
+          onSelectOrg={handleSelectOrg}
+          currentRole={currentRole}
+          onSelectRole={handleSelectRole}
+          activeTab={activeTab}
+          onSelectTab={handleSelectErpTab}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+        />
+      </Suspense>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
         {/* Top Header */}
-        <Header
-          currentOrg={currentOrg}
-          user={currentUser}
-          projects={projects}
-          theme={theme}
-          onToggleTheme={handleToggleTheme}
-          onOpenQuickCreate={() => setIsQuickCreateOpen(true)}
-          onOpenAiAssistant={() => setIsAiOpen(true)}
-          onOpenSupabaseModal={() => setIsSupabaseModalOpen(true)}
-          onReplaySplash={() => setShowSplash(true)}
-          onNavigateTab={(tab) => handleSelectErpTab(tab)}
-        />
+        <Suspense fallback={null}>
+          <Header
+            currentOrg={currentOrg}
+            user={currentUser}
+            projects={projects}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onOpenQuickCreate={() => setIsQuickCreateOpen(true)}
+            onOpenAiAssistant={() => setIsAiOpen(true)}
+            onOpenSupabaseModal={() => setIsSupabaseModalOpen(true)}
+            onReplaySplash={() => setShowSplash(true)}
+            onNavigateTab={(tab) => handleSelectErpTab(tab)}
+          />
+        </Suspense>
 
         {/* View Content (Scrollable) */}
-        <main className={`flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 ${theme === 'light' ? 'bg-[#fcfaf6]' : 'bg-[#000000]'} relative`}>
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 vt-arch-grid relative">
           <div className="max-w-7xl mx-auto pb-12">
+            <Suspense fallback={<RouteFallback />}>
             {activeTab === 'dashboard' && (
               <DashboardView
                 projects={projects}
@@ -410,7 +535,14 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeTab === 'boq' && <BOQEstimatorView />}
+            {activeTab === 'boq' && (
+              <BOQEstimatorView
+                onCreateProject={(newP) => {
+                  handleAddProject(newP);
+                  handleSelectErpTab('projects');
+                }}
+              />
+            )}
 
             {activeTab === 'siteops' && <SiteOperationsView />}
 
@@ -424,7 +556,9 @@ export const App: React.FC = () => {
 
             {activeTab === 'mobile-app' && <MobileSimulatorView />}
 
-            {activeTab === 'import-center' && <DataImportCenterView />}
+            {activeTab === 'import-center' && (
+              <DataImportCenterView onAddProject={handleAddProject} />
+            )}
 
             {activeTab === 'whatsapp-sync' && (
               <WhatsAppSyncView
@@ -434,36 +568,50 @@ export const App: React.FC = () => {
             )}
 
             {activeTab === 'references' && <ReferenceGalleryView />}
+            </Suspense>
           </div>
         </main>
       </div>
 
       {/* Supabase Live Settings & Schema Modal */}
-      <SupabaseModal
-        isOpen={isSupabaseModalOpen}
-        onClose={() => setIsSupabaseModalOpen(false)}
-        onConnectionChange={() => refreshProjectsFromDb()}
-      />
+      <Suspense fallback={null}>
+        <SupabaseModal
+          isOpen={isSupabaseModalOpen}
+          onClose={() => setIsSupabaseModalOpen(false)}
+          onConnectionChange={() => {
+            syncSupabaseAuthListener();
+            void refreshProjectsFromDb();
+          }}
+        />
+      </Suspense>
 
       {/* AI Copilot Drawer */}
-      <AICopilotDrawer
-        isOpen={isAiOpen}
-        onClose={() => setIsAiOpen(false)}
-        onNavigateToBoq={() => {
-          setIsAiOpen(false);
-          setActiveTab('boq');
-        }}
-      />
+      <Suspense fallback={null}>
+        <AICopilotDrawer
+          isOpen={isAiOpen}
+          onClose={() => setIsAiOpen(false)}
+          onNavigateToBoq={() => {
+            setIsAiOpen(false);
+            setActiveTab('boq');
+          }}
+        />
+      </Suspense>
 
       {/* Quick Action Modal */}
-      <QuickCreateModal
-        isOpen={isQuickCreateOpen}
-        onClose={() => setIsQuickCreateOpen(false)}
-        onSelectAction={handleSelectQuickAction}
-      />
+      <Suspense fallback={null}>
+        <QuickCreateModal
+          isOpen={isQuickCreateOpen}
+          onClose={() => setIsQuickCreateOpen(false)}
+          onSelectAction={handleSelectQuickAction}
+        />
+      </Suspense>
 
       {/* Animated Construction Intro Splash Screen (Click anywhere to enter) */}
-      {showSplash && <ConstructionSplashScreen onEnter={() => setShowSplash(false)} />}
+      {showSplash && (
+        <Suspense fallback={null}>
+          <ConstructionSplashScreen onEnter={() => setShowSplash(false)} />
+        </Suspense>
+      )}
 
       {/* Discrete Atelier Workspace Switchers back to Command Inbox / Field Studio */}
       <div className="fixed bottom-5 right-5 z-40 flex items-center gap-2">
@@ -495,7 +643,22 @@ export const App: React.FC = () => {
           </svg>
           <span>Field Studio</span>
         </button>
+        {(auth.lockEnabled || auth.supabaseSignedIn) && (
+          <button
+            type="button"
+            onClick={() => void handleLockAndSignOut()}
+            className="vt-tactile px-3.5 py-2.5 rounded-full text-xs font-semibold tracking-wide shadow-2xl cursor-pointer flex items-center gap-1.5 border"
+            style={{
+              backgroundColor: 'var(--vt-surface)',
+              color: 'var(--vt-ink)',
+              borderColor: 'var(--vt-border-strong)',
+            }}
+          >
+            <span>{auth.supabaseSignedIn ? 'Sign Out' : 'Lock'}</span>
+          </button>
+        )}
       </div>
+      {authModal}
     </div>
   );
 };
